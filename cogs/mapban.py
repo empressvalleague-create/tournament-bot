@@ -394,7 +394,7 @@ class MapBan(commands.Cog):
             )
         )
 
-    @app_commands.command(name="resetflip", description="Reset the coinflip count for this channel (mod only)")
+    @app_commands.command(name="resetflip", description="Reset the coinflip count and any active map ban session for this channel (mod only)")
     async def resetflip(self, interaction: discord.Interaction):
         is_mod = interaction.user.guild_permissions.manage_channels or \
                  any("moderator" in r.name.lower() for r in interaction.user.roles)
@@ -404,7 +404,8 @@ class MapBan(commands.Cog):
         data = load_json(COINFLIP_FILE)
         data.pop(str(interaction.channel.id), None)
         save_json(COINFLIP_FILE, data)
-        await interaction.response.send_message("✅ Coinflip count reset for this channel.", ephemeral=True)
+        delete_session(interaction.channel.id)
+        await interaction.response.send_message("✅ Coinflip count and any active map ban session reset for this channel.", ephemeral=True)
 
     @app_commands.command(name="viewpool", description="Show the current map pool")
     async def viewpool(self, interaction: discord.Interaction):
