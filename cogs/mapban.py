@@ -394,18 +394,35 @@ class MapBan(commands.Cog):
             )
         )
 
-    @app_commands.command(name="resetflip", description="Reset the coinflip count and any active map ban session for this channel (mod only)")
+    @app_commands.command(name="resetflip", description="Restart map bans with the same flip result (mod only)")
     async def resetflip(self, interaction: discord.Interaction):
         is_mod = interaction.user.guild_permissions.manage_channels or \
                  any("moderator" in r.name.lower() for r in interaction.user.roles)
         if not is_mod:
             await interaction.response.send_message("You need the Moderator role or Manage Channels permission.", ephemeral=True)
             return
-        data = load_json(COINFLIP_FILE)
-        data.pop(str(interaction.channel.id), None)
-        save_json(COINFLIP_FILE, data)
-        delete_session(interaction.channel.id)
-        await interaction.response.send_message("✅ Coinflip count and any active map ban session reset for this channel.", ephemeral=True)
+
+        session = get_session(interaction.channel.id)
+        if session:
+            # Reset bans/picks/sides but keep the flip outcome (team1/team2 assignment)
+            session["step"] = 0
+            session["bans"] = []
+            session["picks"] = []
+            session["sides"] = []
+            session["started_at"] = datetime.utcnow().isoformat()
+            save_session(interaction.channel.id, session)
+            await interaction.response.send_message("✅ Map bans reset — same flip outcome, starting over.", ephemeral=True)
+            msg = await interaction.channel.send(embed=summary_embed(session), view=MapBanView(session, interaction.channel.id))
+            try:
+                await msg.pin()
+            except Exception:
+                pass
+        else:
+            # No active session — just clear the count so /coinflip can be used again
+            data = load_json(COINFLIP_FILE)
+            data.pop(str(interaction.channel.id), None)
+            save_json(COINFLIP_FILE, data)
+            await interaction.response.send_message("✅ No active session found — coinflip count cleared so you can start fresh.", ephemeral=True)
 
     @app_commands.command(name="viewpool", description="Show the current map pool")
     async def viewpool(self, interaction: discord.Interaction):
