@@ -16,13 +16,20 @@ def load_json(path):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if not os.path.exists(path):
         return {}
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception as e:
+        print(f"load_json error ({path}): {e}")
+        return {}
 
 def save_json(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+    except Exception as e:
+        print(f"save_json error ({path}): {e}")
 
 def is_schedule_channel(channel) -> bool:
     if not isinstance(channel, discord.TextChannel):
@@ -55,6 +62,22 @@ def save_pool(guild_id, maps):
 
 def get_coinflip_count(channel_id: int) -> int:
     return load_json(COINFLIP_FILE).get(str(channel_id), 0)
+
+def get_team_roles_from_channel(channel: discord.TextChannel) -> list[discord.Role]:
+    """Return the two team roles from a schedule channel's permission overwrites."""
+    skip_keywords = {"moderator", "admin", "mod", "everyone", "bot", "staff"}
+    roles = []
+    for target, overwrite in channel.overwrites.items():
+        if not isinstance(target, discord.Role):
+            continue
+        if target.is_default():
+            continue
+        name_lower = target.name.lower()
+        if any(kw in name_lower for kw in skip_keywords):
+            continue
+        if overwrite.read_messages:
+            roles.append(target)
+    return roles[:2]
 
 def increment_coinflip_count(channel_id: int) -> int:
     data = load_json(COINFLIP_FILE)
@@ -326,8 +349,7 @@ class MapBan(commands.Cog):
             await interaction.response.send_message("You need the Manage Server permission to set the map pool.", ephemeral=True)
 
     @app_commands.command(name="coinflip", description="Start a coin flip to begin the map ban process")
-    @app_commands.describe(team1="First team role", team2="Second team role")
-    async def coinflip(self, interaction: discord.Interaction, team1: discord.Role, team2: discord.Role):
+    async def coinflip(self, interaction: discord.Interaction):
         if not is_schedule_channel(interaction.channel):
             await interaction.response.send_message("This command can only be used inside a scheduling channel.", ephemeral=True)
             return
@@ -342,8 +364,18 @@ class MapBan(commands.Cog):
             )
             return
         if not load_pool(interaction.guild.id):
-            await interaction.response.send_message("No map pool set. An admin must run /pool first.", ephemeral=True)
+            await interaction.response.send_message("No map pool set. An admin must run `/pool` first.", ephemeral=True)
             return
+
+        team_roles = get_team_roles_from_channel(interaction.channel)
+        if len(team_roles) < 2:
+            await interaction.response.send_message(
+                "Couldn't detect both team roles from this channel. Make sure the two team roles have access here.",
+                ephemeral=True
+            )
+            return
+        team1, team2 = team_roles[0], team_roles[1]
+
         member_roles = [r.id for r in interaction.user.roles]
         if team1.id not in member_roles and team2.id not in member_roles:
             await interaction.response.send_message("You must be on one of the two teams to start the flip.", ephemeral=True)
@@ -361,6 +393,31 @@ class MapBan(commands.Cog):
                 team2_role_id=team2.id, team2_name=team2.name
             )
         )
+
+    @app_commands.command(name="resetflip", description="Reset the coinflip count for this channel (mod only)")
+    async def resetflip(self, interaction: discord.Interaction):
+        is_mod = interaction.user.guild_permissions.manage_channels or \
+                 any("moderator" in r.name.lower() for r in interaction.user.roles)
+        if not is_mod:
+            await interaction.response.send_message("You need the Moderator role or Manage Channels permission.", ephemeral=True)
+            return
+        data = load_json(COINFLIP_FILE)
+        data.pop(str(interaction.channel.id), None)
+        save_json(COINFLIP_FILE, data)
+        await interaction.response.send_message("✅ Coinflip count reset for this channel.", ephemeral=True)
+
+    @app_commands.command(name="viewpool", description="Show the current map pool")
+    async def viewpool(self, interaction: discord.Interaction):
+        pool = load_pool(interaction.guild.id)
+        if not pool:
+            await interaction.response.send_message("No map pool has been set yet. An admin can set one with `/pool`.", ephemeral=True)
+            return
+        embed = discord.Embed(
+            title="Current Map Pool",
+            description="\n".join(f"{i+1}. {m}" for i, m in enumerate(pool)),
+            color=PURPLE
+        )
+        await interaction.response.send_message(embed=embed)
 
 
 async def setup(bot: commands.Bot):

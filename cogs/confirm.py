@@ -8,20 +8,28 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from .faction_utils import get_faction_channel
 
-CONFIRM_FILE = "/opt/render/project/src/data/pending_confirms.json"
+CONFIRM_FILE   = "/opt/render/project/src/data/pending_confirms.json"
+REMINDER_FILE  = "/opt/render/project/src/data/match_reminders.json"
 PURPLE = 0x9b59b6
 
 def load_json(path):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if not os.path.exists(path):
         return {}
-    with open(path, encoding="utf-8") as f:
-        return json.load(f)
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception as e:
+        print(f"load_json error ({path}): {e}")
+        return {}
 
 def save_json(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+    except Exception as e:
+        print(f"save_json error ({path}): {e}")
 
 def get_channel_by_names(guild, *names):
     for name in names:
@@ -134,6 +142,7 @@ class TimezoneSelect(Select):
             view=DaySelectView(self.state)
         )
 
+
 class DaySelect(Select):
     def __init__(self, state):
         self.state = state
@@ -147,16 +156,29 @@ class DaySelect(Select):
             return
         self.state["day"] = self.values[0]
         await interaction.response.edit_message(
-            embed=step_embed("Step 3 of 4 - Pick a time of day", f"Date: **{self.state['day']}** - TZ: **{self.state['timezone_label']}**"),
-            view=TimePeriodView(self.state)
+            embed=step_embed("Step 3 of 3 - Pick a time", f"Date: **{self.state['day']}** · TZ: **{self.state['timezone_label']}**\nChoose AM or PM:"),
+            view=TimePickerView(self.state)
         )
 
-class TimeSelect(Select):
-    def __init__(self, state, times):
+class AMTimeSelect(Select):
+    def __init__(self, state):
         self.state = state
-        super().__init__(placeholder="Select the match time...", options=[
-            discord.SelectOption(label=t, value=t) for t in times
-        ])
+        super().__init__(placeholder="Morning (AM)...", options=[
+            discord.SelectOption(label=t, value=t) for t in AM_TIMES
+        ], row=0)
+    async def callback(self, interaction: discord.Interaction):
+        if interaction.user.id != self.state["requester_id"]:
+            await interaction.response.send_message("Not your request.", ephemeral=True)
+            return
+        self.state["time"] = self.values[0]
+        await interaction.response.edit_message(embed=preview_embed(self.state), view=SendConfirmView(self.state))
+
+class PMTimeSelect(Select):
+    def __init__(self, state):
+        self.state = state
+        super().__init__(placeholder="Afternoon / Evening (PM)...", options=[
+            discord.SelectOption(label=t, value=t) for t in PM_TIMES
+        ], row=1)
     async def callback(self, interaction: discord.Interaction):
         if interaction.user.id != self.state["requester_id"]:
             await interaction.response.send_message("Not your request.", ephemeral=True)
@@ -174,35 +196,12 @@ class DaySelectView(View):
         super().__init__(timeout=180)
         self.add_item(DaySelect(state))
 
-class TimePeriodView(View):
+class TimePickerView(View):
+    """Single view with AM and PM selects — eliminates the Before/After Noon button step."""
     def __init__(self, state):
         super().__init__(timeout=180)
-        self.state = state
-
-    @discord.ui.button(label="Before Noon", style=discord.ButtonStyle.blurple)
-    async def before_noon(self, interaction: discord.Interaction, button):
-        if interaction.user.id != self.state["requester_id"]:
-            await interaction.response.send_message("Not your request.", ephemeral=True)
-            return
-        await interaction.response.edit_message(
-            embed=step_embed("Step 4 of 4 - Pick a time", f"Date: **{self.state['day']}** - TZ: **{self.state['timezone_label']}**"),
-            view=TimeSelectView(self.state, AM_TIMES)
-        )
-
-    @discord.ui.button(label="After Noon", style=discord.ButtonStyle.grey)
-    async def after_noon(self, interaction: discord.Interaction, button):
-        if interaction.user.id != self.state["requester_id"]:
-            await interaction.response.send_message("Not your request.", ephemeral=True)
-            return
-        await interaction.response.edit_message(
-            embed=step_embed("Step 4 of 4 - Pick a time", f"Date: **{self.state['day']}** - TZ: **{self.state['timezone_label']}**"),
-            view=TimeSelectView(self.state, PM_TIMES)
-        )
-
-class TimeSelectView(View):
-    def __init__(self, state, times):
-        super().__init__(timeout=180)
-        self.add_item(TimeSelect(state, times))
+        self.add_item(AMTimeSelect(state))
+        self.add_item(PMTimeSelect(state))
 
 
 class SendConfirmView(View):
@@ -253,8 +252,8 @@ class SendConfirmView(View):
             return
         self.state.pop("time", None)
         await interaction.response.edit_message(
-            embed=step_embed("Step 3 of 4 - Pick a time of day", f"Date: **{self.state['day']}** - TZ: **{self.state['timezone_label']}**"),
-            view=TimePeriodView(self.state)
+            embed=step_embed("Step 3 of 3 - Pick a time", f"Date: **{self.state['day']}** · TZ: **{self.state['timezone_label']}**\nChoose AM or PM:"),
+            view=TimePickerView(self.state)
         )
 
 
@@ -340,6 +339,25 @@ class OpponentApprovalView(View):
                 )
                 pub.set_footer(text=f"Confirmed by both teams")
                 await times_ch.send(embed=pub)
+
+            # Store reminder for 1h before match
+            unix = state_to_unix(state)
+            if unix:
+                try:
+                    reminders = load_json(REMINDER_FILE)
+                    reminders[self.key] = {
+                        "team1_role_id": state["team1_role_id"],
+                        "team2_role_id": state["team2_role_id"],
+                        "team1_name": state["team1_name"],
+                        "team2_name": state["team2_name"],
+                        "guild_id": guild.id,
+                        "match_unix": unix,
+                        "remind_at": unix - 3600,
+                        "sent": False,
+                    }
+                    save_json(REMINDER_FILE, reminders)
+                except Exception as e:
+                    print(f"Reminder store error: {e}")
         else:
             await interaction.response.edit_message(
                 embed=confirm_pending_embed(state, team1_role, team2_role),
@@ -404,7 +422,7 @@ class ConfirmMatch(commands.Cog):
             "team2_name": team2.name,
         }
         await interaction.response.send_message(
-            embed=step_embed("Step 1 of 3 - Select your timezone"),
+            embed=step_embed("Step 1 of 3 - Select your timezone", "Pick the timezone the match time will be in."),
             view=TimezoneSelectView(state),
             ephemeral=True
         )
